@@ -1,0 +1,43 @@
+{
+  "correct_matches": {
+    "ABZÛ": "ABZU",
+    "Ashes of the Singularity:Escalation": "Ashes of the Singularity: Escalation",
+    "Company of Heroes 2 (+2 DLCs)": "Company of Heroes 2",
+    "Cthulhu Realms - Full Version": "Cthulhu Realms",
+    "Event0": "Event[0]",
+    "Fidel - Dungeon Rescue": "Fidel Dungeon Rescue",
+    "Kingdom: New Lands Royal Edition": "Kingdom: New Lands",
+    "Legend of Grimrock II": "Legend of Grimrock 2",
+    "Nongünz": "Nongnz",
+    "One Piece: Pirate Warriors 3": "One Piece Pirate Warriors 3",
+    "Sentinels of the Multiverse The Video Game": "Sentinels of the Multiverse",
+    "Alien Isolation": "Alien: Isolation",
+    "Wasteland 2: Directors Cut": "Wasteland 2: Director's Cut",
+    "God Eater 2: Rage Burst": "GOD EATER 2 Rage Burst",
+    "God Eater: Resurrection": "GOD EATER RESURRECTION",
+    "Holy Potatoes! We're in Space?!": "Holy Potatoes! Were in Space?!"
+  },
+  "incorrect_match_fixes": {
+    "Brigador": "274500",
+    "Civilization VI": "289070",
+    "GoNNER - Press Jump To Die Edition": "437570",
+    "Hiveswap": "623940",
+    "Jotun": "323580",
+    "Layers Of Fear Masterpiece Edition": "391720",
+    "NEON STRUCT: Die Augen der Welt": "310740",
+    "Okhlos": "400180",
+    "Orwell": "491950",
+    "Pillars of Eternity - Hero Edition": "291650",
+    "RIVE": "278100",
+    "Renowned Explorers": "296970",
+    "Shoppe Keep Deluxe Edition": "381120",
+    "Stikbold!": "429330",
+    "Strafe": "442780",
+    "The Elder Scrolls Online": "306130",
+    "Uurnog": "678850",
+    "Call of Duty: Black Ops III Multiplayer Starter Pack": "311210",
+    "Dragon's Dogma": "367500",
+    "Resident Evil 5 Gold Edition": "21690",
+    "Life Is Strange": "319630"
+  }
+}

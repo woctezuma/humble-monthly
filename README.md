@@ -31,11 +31,28 @@ pip install -r requirements.txt
 
 ## Usage ##
 
-- Call the Python script:
+- Call the Python script to generate static plots:
 
 ```
 python plot_time_series.py
 ```
+
+- Generate interactive Plotly visualizations:
+
+```
+python interactive_plots.py
+```
+
+- Run the test suite:
+
+```
+python -m unittest discover -s tests -v
+```
+
+## Documentation
+
+- [Plot descriptions](docs/PLOTS.md) — What each generated plot represents
+- [Architecture](docs/ARCHITECTURE.md) — Project structure and data flow
 
 ## Plots ##
 
