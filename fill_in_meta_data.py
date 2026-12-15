@@ -1,15 +1,55 @@
 # noinspection PyPep8Naming
+"""Match Humble Monthly bundle games to Steam app IDs and fetch metadata.
+
+This module reads the parsed wiki data, matches game names to Steam app IDs
+using SteamSpy (with Levenshtein distance), fixes known mismatches using a
+JSON config file, and enriches the data with release dates from the Steam API.
+"""
+
 import datetime
+import json
+import logging
+import pathlib
 
 import Levenshtein as lv
 import steampi.calendar
 import steampi.text_distances
 import steamspypi
 
+from api_utils import retry_on_failure, safe_api_call
 from parse_wiki import build_dictionary
+
+logger = logging.getLogger(__name__)
+
+
+def load_hardcoded_matches(config_path=None):
+    """Load hardcoded game name matches from a JSON config file.
+
+    Args:
+        config_path: Path to the JSON config file. Defaults to
+            ``config/hardcoded_matches.json`` relative to this module.
+
+    Returns:
+        A dict with keys ``correct_matches`` and ``incorrect_match_fixes``.
+    """
+    if config_path is None:
+        config_path = (
+            pathlib.Path(__file__).parent / 'config' / 'hardcoded_matches.json'
+        )
+
+    with open(config_path, encoding='utf-8') as f:
+        return json.load(f)
 
 
 def list_all_games(bundles):
+    """Collect all unique game names across all bundles.
+
+    Args:
+        bundles: Dictionary mapping bundle names to lists of game names.
+
+    Returns:
+        A set of unique game names.
+    """
     game_names = set()
     for bundle_content in bundles.values():
         for game_name in bundle_content:
@@ -23,98 +63,145 @@ def match_game_name_with_app_id(
     steamspy_database,
     num_closest_neighbors=1,
 ):
-    # Code simplified from find_closest_appID() in schulze_goty.py module in Steam-Era-Goty repository
+    """Find the closest Steam app ID(s) for a given game name.
+
+    Args:
+        game_name_input: The game name to match.
+        steamspy_database: The SteamSpy database dictionary.
+        num_closest_neighbors: Number of closest matches to return.
+
+    Returns:
+        Tuple of (app_ids, distances, matched_names).
+    """
     (sorted_app_ids, dist) = steampi.text_distances.find_most_similar_game_names(
         game_name_input,
         steamspy_database,
     )
 
     closest_app_id = sorted_app_ids[0:num_closest_neighbors]
-
     closest_distance = [dist[appID] for appID in closest_app_id]
-
     closest_name = [steamspy_database[appID]['name'] for appID in closest_app_id]
 
     return closest_app_id, closest_distance, closest_name
 
 
+@retry_on_failure(max_retries=3, delay=3, backoff=2, exceptions=(Exception,))
+def _load_steamspy_database():
+    """Load the SteamSpy database with retry logic."""
+    return steamspypi.load()
+
+
 def match_all_game_names_with_app_id(game_names, num_closest_neighbors=1):
-    steamspy_database = steamspypi.load()
+    """Match all game names to Steam app IDs using SteamSpy.
+
+    Args:
+        game_names: Iterable of game names to match.
+        num_closest_neighbors: Number of closest matches per game.
+
+    Returns:
+        Dictionary mapping each game name to its match metadata.
+    """
+    steamspy_database = _load_steamspy_database()
 
     matched_meta_data_dict = {}
 
     for game_name in game_names:
-        # noinspection PyPep8
         (closest_app_id, closest_distance, closest_name) = match_game_name_with_app_id(
             game_name,
             steamspy_database,
             num_closest_neighbors,
         )
 
-        matched_meta_data_dict[game_name] = {}
-        matched_meta_data_dict[game_name]['original-name'] = game_name
-        matched_meta_data_dict[game_name]['matched-name'] = closest_name
-        matched_meta_data_dict[game_name]['appID'] = closest_app_id
-        matched_meta_data_dict[game_name]['Levenshtein-distance'] = closest_distance
+        matched_meta_data_dict[game_name] = {
+            'original-name': game_name,
+            'matched-name': closest_name,
+            'appID': closest_app_id,
+            'Levenshtein-distance': closest_distance,
+        }
 
     return matched_meta_data_dict
 
 
 def adjust_date_to_first_friday_of_the_month(release_date_as_datetime):
-    # Reference: https://stackoverflow.com/a/9847269
-    weekday_int = release_date_as_datetime.isoweekday()
+    """Adjust a date to the first Friday of its month.
 
-    # With ISO, Monday is 1, Tuesday is 2, ..., Sunday is 7.
-    friday_int = 5
+    Humble Monthly bundles are released on the first Friday of each month.
+
+    Args:
+        release_date_as_datetime: A datetime object.
+
+    Returns:
+        The datetime adjusted to the first Friday of the month.
+    """
+    weekday_int = release_date_as_datetime.isoweekday()
+    friday_int = 5  # Monday=1, ..., Friday=5, ..., Sunday=7
 
     if weekday_int <= friday_int:
-        # The first Friday of the month happens during the same week as the first day of the month.
         delta_to_next_friday = friday_int - weekday_int
     else:
-        # The first Friday of the month happens during the week after the week of the first day of the month.
         num_days_in_a_week = 7
         delta_to_next_friday = num_days_in_a_week + friday_int - weekday_int
 
-    release_date_as_datetime = release_date_as_datetime + datetime.timedelta(
-        days=delta_to_next_friday,
-    )
-
-    return release_date_as_datetime
+    return release_date_as_datetime + datetime.timedelta(days=delta_to_next_friday)
 
 
 def get_bundle_release_date(bundle_name):
+    """Extract the release date (first Friday of the month) from a bundle name.
+
+    Args:
+        bundle_name: e.g. 'November 2015 Humble Monthly Bundle'.
+
+    Returns:
+        A datetime representing the first Friday of that month.
+    """
     release_date_str = bundle_name.rsplit('Humble Monthly Bundle')[0].strip()
-
-    # Reference: https://stackoverflow.com/a/6557568/
     release_date_as_datetime = datetime.datetime.strptime(release_date_str, '%B %Y')
+    return adjust_date_to_first_friday_of_the_month(release_date_as_datetime)
 
-    # Find the first Friday of the month
-    release_date_as_datetime = adjust_date_to_first_friday_of_the_month(
-        release_date_as_datetime,
-    )
 
-    return release_date_as_datetime
+@retry_on_failure(max_retries=3, delay=2, backoff=2, exceptions=(Exception,))
+def _fetch_release_date_as_datetime(app_id):
+    """Fetch a game's release date from the Steam API with retry logic."""
+    return steampi.calendar.get_release_date_as_datetime(app_id)
 
 
 def get_game_release_date_with_app_id(app_id, is_verbose=False):
+    """Get the release date for a Steam app ID, with error handling.
+
+    Args:
+        app_id: The Steam app ID.
+        is_verbose: If True, log warnings for missing data.
+
+    Returns:
+        A datetime object, or None if the release date could not be found.
+    """
     try:
-        release_date_as_datetime = steampi.calendar.get_release_date_as_datetime(app_id)
+        return _fetch_release_date_as_datetime(app_id)
     except ValueError:
-        release_date_as_datetime = None
-
         if is_verbose:
-            release_date = steampi.calendar.get_release_date_as_str(app_id)
-            print(
-                '[Warning] No release date ('
-                + release_date
-                + ') could be found for app_id='
-                + app_id,
+            release_date = safe_api_call(
+                steampi.calendar.get_release_date_as_str, app_id, default='unknown'
             )
-
-    return release_date_as_datetime
+            logger.warning(
+                f'No release date ({release_date}) found for app_id={app_id}'
+            )
+        return None
+    except Exception as e:
+        logger.error(f'Failed to fetch release date for app_id={app_id}: {e}')
+        return None
 
 
 def get_game_release_date(game_name, matched_meta_data_dict, is_verbose=False):
+    """Get the release date for a game, trying multiple app ID matches.
+
+    Args:
+        game_name: The game name.
+        matched_meta_data_dict: Dictionary of matched metadata.
+        is_verbose: If True, print diagnostic information.
+
+    Returns:
+        Tuple of (release_date, number_of_attempts).
+    """
     try:
         meta_data = matched_meta_data_dict[game_name]['appID']
     except KeyError:
@@ -125,105 +212,67 @@ def get_game_release_date(game_name, matched_meta_data_dict, is_verbose=False):
 
     while (release_date is None) and (app_id_try_count < len(meta_data)):
         app_id = meta_data[app_id_try_count]
-
         release_date = get_game_release_date_with_app_id(app_id, is_verbose)
         app_id_try_count += 1
 
     if (app_id_try_count > 1) and is_verbose:
-        print('\nA release date could be found with match#=' + str(app_id_try_count))
-        print(matched_meta_data_dict[game_name])
+        logger.info(f'Release date found with match#{app_id_try_count}')
 
     if (release_date is None) and is_verbose:
-        print('No release date could be found for ' + game_name)
+        logger.warning(f'No release date found for {game_name}')
 
     return release_date, app_id_try_count
 
 
 def check_if_incorrect_match(game_name, matched_meta_data_dict):
-    # Return a boolean which is False if at least one of the following conditions is satisfied:
-    # - the Levenshtein distance for game_name is zero,
-    # - game_name is among the correct matches (manually detected) which have a positive Levenshtein distance.
+    """Return True if the game name match is likely incorrect.
 
+    A match is considered correct if either the Levenshtein distance is zero,
+    or the game name is among the manually verified correct matches (loaded
+    from the JSON config file).
+    """
     has_zero_levenshtein_distance = bool(
         matched_meta_data_dict[game_name]['Levenshtein-distance'][0] == 0,
     )
 
-    hard_coded_matches = {
-        # Correct matches
-        'ABZÛ': 'ABZU',
-        'Ashes of the Singularity:Escalation': 'Ashes of the Singularity: Escalation',
-        'Company of Heroes 2 (+2 DLCs)': 'Company of Heroes 2',
-        'Cthulhu Realms - Full Version': 'Cthulhu Realms',
-        'Event0': 'Event[0]',
-        'Fidel - Dungeon Rescue': 'Fidel Dungeon Rescue',
-        'Kingdom: New Lands Royal Edition': 'Kingdom: New Lands',
-        'Legend of Grimrock II': 'Legend of Grimrock 2',
-        'Nongünz': 'Nongnz',
-        'One Piece: Pirate Warriors 3': 'One Piece Pirate Warriors 3',
-        'Sentinels of the Multiverse The Video Game': 'Sentinels of the Multiverse',
-        'Alien Isolation': 'Alien: Isolation',
-        'Wasteland 2: Directors Cut': 'Wasteland 2: Director\'s Cut',
-        'God Eater 2: Rage Burst': 'GOD EATER 2 Rage Burst',
-        'God Eater: Resurrection': 'GOD EATER RESURRECTION',
-        'Holy Potatoes! We’re in Space?!': 'Holy Potatoes! Were in Space?!',
-    }
+    hardcoded = load_hardcoded_matches()
+    correct_matches = hardcoded.get('correct_matches', {})
 
-    is_manually_detected_correct_match_with_positive_levenshtein_distance = bool(
-        game_name in hard_coded_matches,
-    )
+    is_manually_detected_correct_match = bool(game_name in correct_matches)
 
-    # noinspection PyPep8
     is_correct_match = (
-        has_zero_levenshtein_distance
-        or is_manually_detected_correct_match_with_positive_levenshtein_distance
+        has_zero_levenshtein_distance or is_manually_detected_correct_match
     )
 
-    is_incorrect_match = not is_correct_match
-
-    return is_incorrect_match
+    return not is_correct_match
 
 
 def fix_incorrect_match(game_name):
-    # Return the fixed appID if the game name is among the incorrect matches (manually detected)
-    # Otherwise, return None.
+    """Return the fixed appID for a known incorrect match, or None.
 
-    hard_coded_matches = {
-        # Fixes for mismatches
-        'Brigador': '274500',
-        'Civilization VI': '289070',
-        'GoNNER - Press Jump To Die Edition': '437570',
-        'Hiveswap': '623940',
-        'Jotun': '323580',
-        'Layers Of Fear Masterpiece Edition': '391720',
-        'NEON STRUCT: Die Augen der Welt': '310740',
-        'Okhlos': '400180',
-        'Orwell': '491950',
-        'Pillars of Eternity - Hero Edition': '291650',
-        'RIVE': '278100',
-        'Renowned Explorers': '296970',
-        'Shoppe Keep Deluxe Edition': '381120',
-        'Stikbold!': '429330',
-        'Strafe': '442780',
-        'The Elder Scrolls Online': '306130',
-        'Uurnog': '678850',
-        'Call of Duty: Black Ops III Multiplayer Starter Pack': '311210',
-        'Dragon\'s Dogma': '367500',
-        'Resident Evil 5 Gold Edition': '21690',
-        'Life Is Strange': '319630',
-    }
+    Args:
+        game_name: The game name to look up in the fixes config.
 
-    try:
-        fixed_app_id = hard_coded_matches[game_name]
-    except KeyError:
-        fixed_app_id = None
+    Returns:
+        The corrected Steam appID as a string, or None if not found.
+    """
+    hardcoded = load_hardcoded_matches()
+    fixes = hardcoded.get('incorrect_match_fixes', {})
 
-    return fixed_app_id
+    return fixes.get(game_name)
 
 
 def fix_matched_meta_data_dict(matched_meta_data_dict, is_verbose=False):
-    # Manually fix mismatches
+    """Fix or remove incorrect game name matches.
 
-    steamspy_database = steamspypi.load()
+    Args:
+        matched_meta_data_dict: Dictionary of matched metadata to fix.
+        is_verbose: If True, log details about fixes and deletions.
+
+    Returns:
+        The corrected dictionary.
+    """
+    steamspy_database = _load_steamspy_database()
 
     all_game_names = list(matched_meta_data_dict.keys())
 
@@ -231,7 +280,6 @@ def fix_matched_meta_data_dict(matched_meta_data_dict, is_verbose=False):
         if check_if_incorrect_match(game_name, matched_meta_data_dict):
             fixed_app_id = fix_incorrect_match(game_name)
             if fixed_app_id is not None:
-                # Fix incorrect match
                 fixed_matched_name = steamspy_database[fixed_app_id]['name']
                 fixed_distance = lv.distance(
                     game_name.lower(),
@@ -244,46 +292,28 @@ def fix_matched_meta_data_dict(matched_meta_data_dict, is_verbose=False):
                     fixed_distance,
                 ]
             else:
-                # Delete incorrect match
                 if is_verbose:
-                    print('\nDeleting entry for ' + game_name)
-                    print(matched_meta_data_dict[game_name])
-
+                    logger.info(f'Deleting unfixable entry for {game_name}')
                 del matched_meta_data_dict[game_name]
 
     return matched_meta_data_dict
 
 
 def display_matches(game_names, matched_meta_data_dict):
-    # Display every match (useful to manually check and fix mismatches)
+    """Display all game name matches for manual verification.
 
+    Args:
+        game_names: Iterable of game names.
+        matched_meta_data_dict: Dictionary of matched metadata.
+    """
     for game_name in sorted(game_names):
         try:
             distance = matched_meta_data_dict[game_name]['Levenshtein-distance'][0]
-            if distance > 0:
-                # Possible mismatch. Make sure this is actually a good match despite positive distance. Otherwise fix it
-                print(
-                    '>0\t\''
-                    + game_name
-                    + '\'\t:\t\''
-                    + matched_meta_data_dict[game_name]['matched-name'][0]
-                    + '\',',
-                )
-            else:
-                # Perfect match.
-                print(
-                    '==\t\''
-                    + game_name
-                    + '\'\t:\t\''
-                    + matched_meta_data_dict[game_name]['matched-name'][0]
-                    + '\',',
-                )
+            matched_name = matched_meta_data_dict[game_name]['matched-name'][0]
+            status = '>0' if distance > 0 else '=='
+            print(f"{status}\t'{game_name}'\t:\t'{matched_name}',")
         except KeyError:
-            # Unfixable Mismatch. This should be either a game not on Steam,
-            # or no Steam key was provided to Humble Monthly subscribers.
-            print('!=\t\'' + game_name + '\'\t:\t\'' + '\',')
-
-    return
+            print(f"!=\t'{game_name}'\t:\t'',")
 
 
 def filter_dictionary_with_meta_data(
@@ -291,53 +321,60 @@ def filter_dictionary_with_meta_data(
     matched_meta_data_dict,
     is_verbose=False,
 ):
-    # Filter a dictionary so that only games with a known release date are included
+    """Filter bundles to include only games with known release dates.
 
+    Args:
+        bundles_raw_dict: Raw bundle dictionary from parse_wiki.
+        matched_meta_data_dict: Dictionary of matched metadata.
+        is_verbose: If True, log diagnostic information.
+
+    Returns:
+        Enriched dictionary keyed by 'YYYY-MM' with release dates and content.
+    """
     bundles_with_meta_data_dict = {}
 
     for bundle_name in bundles_raw_dict:
         release_date = get_bundle_release_date(bundle_name)
 
         if release_date is not None:
-            # noinspection PyCallByClass,PyTypeChecker
             monthly_bundle_id = datetime.datetime.strftime(release_date, '%Y-%m')
 
-            bundles_with_meta_data_dict[monthly_bundle_id] = {}
-            bundles_with_meta_data_dict[monthly_bundle_id]['bundle-name'] = bundle_name
-            bundles_with_meta_data_dict[monthly_bundle_id][
-                'release-date'
-            ] = release_date
-            bundles_with_meta_data_dict[monthly_bundle_id]['content'] = {}
+            bundles_with_meta_data_dict[monthly_bundle_id] = {
+                'bundle-name': bundle_name,
+                'release-date': release_date,
+                'content': {},
+            }
 
-            bundle_content = bundles_raw_dict[bundle_name]
-
-            for game_name in bundle_content:
-                (release_date, _) = get_game_release_date(
+            for game_name in bundles_raw_dict[bundle_name]:
+                (game_release_date, _) = get_game_release_date(
                     game_name,
                     matched_meta_data_dict,
                     is_verbose,
                 )
 
-                if release_date is not None:
+                if game_release_date is not None:
                     matched_name = matched_meta_data_dict[game_name]['matched-name'][0]
                     app_id = matched_meta_data_dict[game_name]['appID'][0]
 
-                    bundles_with_meta_data_dict[monthly_bundle_id]['content'][
-                        app_id
-                    ] = {}
-                    bundles_with_meta_data_dict[monthly_bundle_id]['content'][app_id][
-                        'game-name'
-                    ] = matched_name
-                    bundles_with_meta_data_dict[monthly_bundle_id]['content'][app_id][
-                        'release-date'
-                    ] = release_date
+                    bundles_with_meta_data_dict[monthly_bundle_id]['content'][app_id] = {
+                        'game-name': matched_name,
+                        'release-date': game_release_date,
+                    }
 
     return bundles_with_meta_data_dict
 
 
 def build_dictionary_with_metadata(fname, is_verbose=False):
-    bundles = build_dictionary(fname)
+    """Build a fully enriched dictionary of Humble Monthly bundles.
 
+    Args:
+        fname: Path to the wiki text file.
+        is_verbose: If True, display matches and diagnostics.
+
+    Returns:
+        Dictionary keyed by 'YYYY-MM' with full bundle metadata.
+    """
+    bundles = build_dictionary(fname)
     game_names = list_all_games(bundles)
 
     num_closest_neighbors = 1
@@ -354,16 +391,15 @@ def build_dictionary_with_metadata(fname, is_verbose=False):
     if is_verbose:
         display_matches(game_names, matched_meta_data_dict)
 
-    bundles_with_meta_data = filter_dictionary_with_meta_data(
+    return filter_dictionary_with_meta_data(
         bundles,
         matched_meta_data_dict,
         is_verbose,
     )
 
-    return bundles_with_meta_data
-
 
 if __name__ == '__main__':
+    logging.basicConfig(level=logging.INFO)
     filename = 'data/wiki_humble_monthly.txt'
     verbose = True
     humble_bundles = build_dictionary_with_metadata(filename, verbose)
