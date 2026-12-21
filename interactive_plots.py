@@ -11,7 +11,6 @@ import numpy as np
 
 try:
     import plotly.graph_objects as go
-    from plotly.subplots import make_subplots
     PLOTLY_AVAILABLE = True
 except ImportError:
     PLOTLY_AVAILABLE = False
@@ -32,45 +31,48 @@ def create_interactive_time_series_plot(
 
     Args:
         x_tick_as_dates: X-axis values (dates).
-        x_list: List of lists of values per time point.
+        x_list: List of values or lists of values per time point.
         feature_str: Name of the feature.
         output_folder: Where to save the HTML file.
 
     Returns:
         Path to the saved HTML file, or None if Plotly is unavailable.
+
+    Raises:
+        ValueError: If inputs are empty or have inconsistent lengths.
     """
     if not PLOTLY_AVAILABLE:
         logger.warning('Plotly is not installed. Skipping interactive plot.')
         return None
 
-    x_vec = [np.array(xi) for xi in x_list]
-    mean = np.array([np.mean(xi) for xi in x_vec])
+    if len(x_list) == 0:
+        raise ValueError('x_list must contain at least one time point.')
+    if len(x_tick_as_dates) != len(x_list):
+        raise ValueError('x_tick_as_dates and x_list must have the same length.')
 
-    try:
-        sig = np.array([np.std(xi) / np.sqrt(len(xi)) for xi in x_vec])
-        confidence_factor = 1.96
-        ub = mean + confidence_factor * sig
-        lb = mean - confidence_factor * sig
-    except (TypeError, ValueError):
-        sig = None
-        ub = None
-        lb = None
+    x_vec = [np.atleast_1d(np.asarray(xi, dtype=float)) for xi in x_list]
+    if any(xi.size == 0 for xi in x_vec):
+        raise ValueError('Each time point must contain at least one value.')
+
+    mean = np.array([np.mean(xi) for xi in x_vec])
+    sig = np.array([np.std(xi) / np.sqrt(len(xi)) for xi in x_vec])
+    confidence_factor = 1.96
+    ub = mean + confidence_factor * sig
+    lb = mean - confidence_factor * sig
 
     fig = go.Figure()
 
-    if ub is not None and lb is not None:
-        # Confidence interval shading
-        fig.add_trace(
-            go.Scatter(
-                x=list(x_tick_as_dates) + list(x_tick_as_dates)[::-1],
-                y=list(ub) + list(lb)[::-1],
-                fill='toself',
-                fillcolor='rgba(0, 100, 255, 0.2)',
-                line=dict(color='rgba(255,255,255,0)'),
-                name='95% Confidence Interval',
-                hoverinfo='skip',
-            )
+    fig.add_trace(
+        go.Scatter(
+            x=list(x_tick_as_dates) + list(x_tick_as_dates)[::-1],
+            y=list(ub) + list(lb)[::-1],
+            fill='toself',
+            fillcolor='rgba(0, 100, 255, 0.2)',
+            line=dict(color='rgba(255,255,255,0)'),
+            name='95% Confidence Interval',
+            hoverinfo='skip',
         )
+    )
 
     fig.add_trace(
         go.Scatter(
@@ -83,7 +85,7 @@ def create_interactive_time_series_plot(
     )
 
     fig.update_layout(
-        title=feature_str + (', with 95% confidence' if ub is not None else ''),
+        title=feature_str + ', with 95% confidence',
         xaxis_title='Bundle Release Date',
         yaxis_title=feature_str,
         hovermode='x unified',
@@ -96,11 +98,11 @@ def create_interactive_time_series_plot(
     formatted_filename = (
         feature_str.lower().replace(' ', '_').replace('(', '_').replace(')', '_')
     )
-    output_path = f'{output_folder}{formatted_filename}.html'
-    fig.write_html(output_path)
+    output_path = pathlib.Path(output_folder) / f'{formatted_filename}.html'
+    fig.write_html(str(output_path))
     logger.info(f'Saved interactive plot to {output_path}')
 
-    return output_path
+    return str(output_path)
 
 
 def generate_all_interactive_plots(bundles, output_folder='interactive_plots/'):
